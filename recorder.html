@@ -1,44 +1,190 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Voice Recorder</title>
-<style>
-body{font-family:Arial,sans-serif;background:#f5f7fb;margin:0;padding:18px;color:#202124}
-main{max-width:500px;margin:20px auto;background:white;border:1px solid #ddd;border-radius:12px;padding:22px}
-.prompt{background:#f8fafd;padding:14px;border-radius:8px;font-size:18px;line-height:1.5}
-button{background:#1967d2;color:white;border:0;border-radius:7px;padding:12px 17px;margin:8px 8px 8px 0;font-size:16px}
-button:disabled{opacity:.5}.status{background:#eef3fd;padding:12px;border-radius:8px;line-height:1.5}.error{background:#fce8e6;color:#a50e0e}.success{background:#e6f4ea;color:#137333}
-</style></head><body><main>
-<h1>Voice recording</h1><p>Allow microphone access when your browser asks. Maximum recording time: 20 seconds.</p>
-<p><b>Condition:</b> <span id="condition"></span></p><p id="prompt" class="prompt"></p>
-<button id="start">Start recording</button><button id="stop" disabled>Stop and submit</button>
-<div id="status" class="status" aria-live="polite">Ready.</div>
-<script>
-const q=new URLSearchParams(location.search), participantCode=q.get("participantCode")||"", conditionId=q.get("conditionId")||"", conditionLabel=q.get("conditionLabel")||"", promptText=q.get("promptText")||"";
-document.getElementById("condition").textContent=conditionLabel;document.getElementById("prompt").textContent=promptText;
-const start=document.getElementById("start"),stop=document.getElementById("stop"),statusEl=document.getElementById("status");
-let stream,rec,chunks=[],started=0,timer;
-function say(t,c=""){statusEl.textContent=t;statusEl.className="status "+c;}
-function mimeChoice(){return ["audio/webm;codecs=opus","audio/webm","audio/mp4","audio/ogg"].find(t=>MediaRecorder.isTypeSupported(t))||"";}
-start.onclick=async()=>{
- try{
-  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw new Error("This browser does not support microphone recording. Try current Chrome, Edge or Safari over HTTPS.");
-  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-  let mt=mimeChoice();rec=mt?new MediaRecorder(stream,{mimeType:mt}):new MediaRecorder(stream);chunks=[];
-  rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
-  rec.onstop=finish;started=performance.now();rec.start();start.disabled=true;stop.disabled=false;
-  say("Recording… Speak the sentence in the requested style.");timer=setTimeout(stopNow,20000);
- }catch(e){say("Microphone error: "+e.message,"error");}
-};
-function stopNow(){clearTimeout(timer);if(rec&&rec.state==="recording"){rec.stop();stop.disabled=true;say("Preparing upload…");}}
-stop.onclick=stopNow;
-function finish(){
- const duration=(performance.now()-started)/1000,mime=rec.mimeType||(chunks[0]&&chunks[0].type)||"audio/webm";
- const blob=new Blob(chunks,{type:mime});if(stream)stream.getTracks().forEach(t=>t.stop());
- if(blob.size<1000||blob.size>2*1024*1024){say("Recording is empty or too large. Close this window and retry.","error");start.disabled=false;return;}
- const reader=new FileReader();reader.onloadend=()=>{
-  const base64=String(reader.result).split(",")[1]||"";
-  if(!window.opener||window.opener.closed){say("The study page is closed. Reopen the study page and try again.","error");return;}
-  window.opener.postMessage({type:"VOICE_RECORDING_COMPLETE",payload:{participantCode,conditionId,promptText,mimeType:mime,base64,durationSeconds:duration,consentConfirmed:true}},"*");
-  say("Recording sent to the study page. Wait for its save confirmation.","success");setTimeout(()=>window.close(),1300);
- };reader.onerror=()=>say("Could not prepare audio. Retry.","error");reader.readAsDataURL(blob);
-}
-</script></main></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Voice Recorder</title>
+  <style>
+    body{font-family:Arial,sans-serif;background:#f5f7fb;margin:0;padding:18px;color:#202124}
+    main{max-width:500px;margin:20px auto;background:white;border:1px solid #ddd;border-radius:12px;padding:22px}
+    .prompt{background:#f8fafd;padding:14px;border-radius:8px;font-size:18px;line-height:1.5}
+    button{background:#1967d2;color:white;border:0;border-radius:7px;padding:12px 17px;margin:8px 8px 8px 0;font-size:16px}
+    button:disabled{opacity:.5}
+    .meter-wrap{display:none;margin:10px 0 14px}
+    .meter-wrap.active{display:block}
+    .meter-label{font-size:13px;color:#5f6368;margin-bottom:5px}
+    .meter-track{height:12px;background:#e8eaed;border-radius:6px;overflow:hidden}
+    .meter{height:100%;width:0%;background:#1967d2;border-radius:6px;transition:width 60ms linear}
+    .status{background:#eef3fd;padding:12px;border-radius:8px;line-height:1.5}
+    .error{background:#fce8e6;color:#a50e0e}
+    .success{background:#e6f4ea;color:#137333}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Voice recording</h1>
+    <p>Allow microphone access when your browser asks. Maximum recording time: 20 seconds.</p>
+    <p><b>Condition:</b> <span id="condition"></span></p>
+    <p id="prompt" class="prompt"></p>
+    <button id="start">Start recording</button>
+    <button id="stop" disabled>Stop and submit</button>
+    <div id="meterWrap" class="meter-wrap" aria-hidden="true">
+      <div class="meter-label">Microphone level</div>
+      <div class="meter-track"><div id="meter" class="meter"></div></div>
+    </div>
+    <div id="status" class="status" aria-live="polite">Ready.</div>
+  </main>
+  <script>
+    const q = new URLSearchParams(location.search),
+      participantCode = q.get("participantCode") || "",
+      conditionId = q.get("conditionId") || "",
+      conditionLabel = q.get("conditionLabel") || "",
+      promptText = q.get("promptText") || "";
+    document.getElementById("condition").textContent = conditionLabel;
+    document.getElementById("prompt").textContent = promptText;
+
+    const start = document.getElementById("start"),
+      stop = document.getElementById("stop"),
+      statusEl = document.getElementById("status"),
+      meterWrap = document.getElementById("meterWrap"),
+      meterEl = document.getElementById("meter");
+
+    let stream, rec, chunks = [], started = 0, timer;
+    let audioCtx, analyser, source, rafId;
+
+    function say(t, c = "") {
+      statusEl.textContent = t;
+      statusEl.className = "status " + c;
+    }
+
+    function mimeChoice() {
+      return ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
+        .find(t => MediaRecorder.isTypeSupported(t)) || "";
+    }
+
+    async function startMeter(mediaStream) {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        audioCtx = new AudioCtx();
+        if (audioCtx.state === "suspended") await audioCtx.resume();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source = audioCtx.createMediaStreamSource(mediaStream);
+        source.connect(analyser);
+
+        const data = new Uint8Array(analyser.fftSize);
+        meterWrap.classList.add("active");
+
+        const draw = () => {
+          analyser.getByteTimeDomainData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) {
+            const v = (data[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / data.length);
+          const pct = Math.min(100, Math.max(2, Math.round(rms * 350)));
+          meterEl.style.width = pct + "%";
+          rafId = requestAnimationFrame(draw);
+        };
+        draw();
+      } catch (_) {
+        // Continue recording even if Web Audio visualizer is unavailable.
+      }
+    }
+
+    function stopMeter() {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (source) {
+        source.disconnect();
+        source = null;
+      }
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+        audioCtx = null;
+      }
+      analyser = null;
+      meterEl.style.width = "0%";
+      meterWrap.classList.remove("active");
+    }
+
+    start.onclick = async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+          throw new Error("This browser does not support microphone recording. Try current Chrome, Edge or Safari over HTTPS.");
+        }
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        });
+        await startMeter(stream);
+        let mt = mimeChoice();
+        rec = mt ? new MediaRecorder(stream, { mimeType: mt }) : new MediaRecorder(stream);
+        chunks = [];
+        rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+        rec.onstop = finish;
+        started = performance.now();
+        rec.start();
+        start.disabled = true;
+        stop.disabled = false;
+        say("Recording… Speak the sentence in the requested style.");
+        timer = setTimeout(stopNow, 20000);
+      } catch (e) {
+        stopMeter();
+        say("Microphone error: " + e.message, "error");
+      }
+    };
+
+    function stopNow() {
+      clearTimeout(timer);
+      stopMeter();
+      if (rec && rec.state === "recording") {
+        rec.stop();
+        stop.disabled = true;
+        say("Preparing upload…");
+      }
+    }
+    stop.onclick = stopNow;
+
+    function finish() {
+      stopMeter();
+      const duration = (performance.now() - started) / 1000,
+        mime = rec.mimeType || (chunks[0] && chunks[0].type) || "audio/webm";
+      const blob = new Blob(chunks, { type: mime });
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (blob.size < 1000 || blob.size > 2 * 1024 * 1024) {
+        say("Recording is empty or too large. Close this window and retry.", "error");
+        start.disabled = false;
+        return;
+      }
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const base64 = String(reader.result).split(",")[1] || "";
+        if (!window.opener || window.opener.closed) {
+          say("The study page is closed. Reopen the study page and try again.", "error");
+          return;
+        }
+        window.opener.postMessage({
+          type: "VOICE_RECORDING_COMPLETE",
+          payload: {
+            participantCode,
+            conditionId,
+            promptText,
+            mimeType: mime,
+            base64,
+            durationSeconds: duration,
+            consentConfirmed: true
+          }
+        }, "*");
+        say("Recording sent to the study page. Wait for its save confirmation.", "success");
+        setTimeout(() => window.close(), 1300);
+      };
+      reader.onerror = () => say("Could not prepare audio. Retry.", "error");
+      reader.readAsDataURL(blob);
+    }
+  </script>
+</body>
+</html>
